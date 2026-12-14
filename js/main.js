@@ -125,6 +125,7 @@ function updateCamera(dt) {
     return;
   }
   if (!GAME.camDragging && GAME.camDragRelease) GAME.camYaw *= Math.pow(0.02, dt);
+  setNear(0.4);
   const walking = GAME.walking;
   const T = walking ? GAME.walker : GAME.player;
   const h = T.h + GAME.camYaw;
@@ -136,10 +137,10 @@ function updateCamera(dt) {
   else if (GAME.camMode === 1) { dist = L * 1.6 + 12; ht = 6 + L * 0.35; }
   else if (GAME.camMode === 2) {
     const P = GAME.player;
-    const fwd = P.kind === 'bus' ? P.L * 0.42 : P.L * 0.05;
-    cam.position.set(P.x + Math.sin(P.h) * fwd - Math.cos(P.h) * (P.kind === 'bus' ? 0.6 : 0.35), P.kind === 'bus' ? 2.5 : 1.2, P.z - Math.cos(P.h) * fwd - Math.sin(P.h) * (P.kind === 'bus' ? 0.6 : 0.35));
-    _cl.set(P.x + Math.sin(h) * 30, P.kind === 'bus' ? 1.8 : 1.0, P.z - Math.cos(h) * 30);
-    cam.lookAt(_cl); applyShake(dt); return;
+    _ct.copy(COCKPIT.eye); P.mesh.localToWorld(_ct);
+    cam.position.copy(_ct);
+    cam.rotation.set(P.kind === 'bus' ? -0.2 : -0.1, -(P.h + GAME.camYaw), 0, 'YXZ');
+    setNear(0.06); applyShake(dt); return;
   } else { dist = 6; ht = 55 + L * 2; k = 1 - Math.exp(-dt * 4); }
   _ct.set(T.x - fx * dist, ht, T.z - fz * dist);
   // 건물 안으로 카메라가 들어가지 않게 (간단히 거리 축소)
@@ -153,6 +154,7 @@ function updateCamera(dt) {
   cam.lookAt(_cl);
   applyShake(dt);
 }
+function setNear(n) { const c = GAME.camera; if (c.near !== n) { c.near = n; c.updateProjectionMatrix(); } }
 function applyShake(dt) {
   if (UI.shakeT > 0) {
     UI.shakeT -= dt; const a = UI.shakeA * 0.5;
@@ -214,6 +216,7 @@ function loop(now) {
     }
   }
   updateDayNight(GAME.paused ? 0 : dt);
+  if (GAME.player) updateCockpit(dt);
   updateCamera(dt);
   GAME.renderer.render(GAME.scene, GAME.camera);
   UI.renderPreview(dt);

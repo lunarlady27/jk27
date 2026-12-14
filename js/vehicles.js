@@ -5,63 +5,157 @@
 'use strict';
 const VEH_MAT = new THREE.MeshLambertMaterial({ vertexColors: true });
 const LIGHT_MAT = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0xffffff, emissiveIntensity: 0.15 });
+const CAR_MAT = new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70, specular: 0x555555 });
 const GLASS = 0x26313d, TIRE = 0x1b1b1b, CHROME = 0xb9c0c8;
 
-// 차종별 형태 (L,W,H 비율)
+// 차종별 측면 실루엣 (앞에서부터 길이 비율, 높이 비율)
+//  ws: 앞유리 하단, rf: 지붕 앞, rr: 지붕 뒤, rw: 뒷유리 하단, hood/deck: 후드·트렁크 높이, wr: 바퀴 반지름
 const CAR_STYLES = {
-  mini:  { cab: [0.62, 0.05], cabH: 0.48, low: 0.5 },
-  hatch: { cab: [0.6, 0.12], cabH: 0.46, low: 0.5 },
-  sedan: { cab: [0.48, 0.02], cabH: 0.42, low: 0.52 },
-  suv:   { cab: [0.62, 0.1], cabH: 0.44, low: 0.56 },
-  coupe: { cab: [0.4, 0.06], cabH: 0.4, low: 0.55 },
-  hyper: { cab: [0.36, 0.02], cabH: 0.42, low: 0.6, wing: true },
-  taxi:  { cab: [0.48, 0.02], cabH: 0.42, low: 0.52, taxi: true },
-  van:   { cab: [0.82, 0.12], cabH: 0.55, low: 0.45 },
-  truck: { cab: [0.25, -0.36], cabH: 0.55, low: 0.45, truck: true },
+  mini:  { hood: .56, deck: .58, ws: .22, rf: .38, rr: .9, rw: .98, wr: .29, fw: .17, rwh: .16, rim: 0xc9ced6, pillar: true },
+  hatch: { hood: .55, deck: .6, ws: .27, rf: .44, rr: .86, rw: .97, wr: .32, fw: .17, rwh: .17, rim: 0xb9c0c8, pillar: true },
+  sedan: { hood: .58, deck: .64, ws: .3, rf: .46, rr: .73, rw: .87, wr: .33, fw: .17, rwh: .18, rim: 0xd5d9df, pillar: true },
+  taxi:  { hood: .58, deck: .64, ws: .3, rf: .46, rr: .73, rw: .87, wr: .33, fw: .17, rwh: .18, rim: 0x8a9099, pillar: true, taxi: true },
+  suv:   { hood: .6, deck: .62, ws: .25, rf: .37, rr: .94, rw: .99, wr: .38, fw: .17, rwh: .17, rim: 0x5a6068, pillar: true, rack: true },
+  coupe: { hood: .52, deck: .6, ws: .35, rf: .53, rr: .67, rw: .9, wr: .35, fw: .16, rwh: .17, rim: 0x222326, spoiler: true },
+  hyper: { hood: .42, deck: .64, ws: .3, rf: .48, rr: .6, rw: .92, wr: .36, fw: .15, rwh: .15, rim: 0x16181b, wing: true, low: true },
+  van:   { hood: .5, deck: .55, ws: .09, rf: .2, rr: .98, rw: 1, wr: .34, fw: .15, rwh: .16, rim: 0xb9c0c8, pillar: true },
+  truck: { truck: true, wr: .4, rim: 0xb9c0c8 },
 };
 const _geoCache = {};
+// 여러 지오메트리를 정점색으로 합치기
+function mergeParts(parts) {
+  let n = 0;
+  const gs = parts.map(p => { const g = p.g.index ? p.g.toNonIndexed() : p.g; n += g.attributes.position.count; return g; });
+  const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  let o = 0;
+  const c = new THREE.Color();
+  gs.forEach((g, i) => {
+    c.setHex(parts[i].c);
+    const P = g.attributes.position.array, N = g.attributes.normal.array, k = g.attributes.position.count;
+    pos.set(P, o * 3); nor.set(N, o * 3);
+    for (let j = 0; j < k; j++) { col[(o + j) * 3] = c.r; col[(o + j) * 3 + 1] = c.g; col[(o + j) * 3 + 2] = c.b; }
+    o += k;
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeBoundingSphere();
+  return g;
+}
+// 측면 도형(X=앞쪽+, Y=높이)을 폭 w로 돌출 → 모델 좌표(-z 앞)
+function extrudeSide(pts, w, bevel, arcs) {
+  const sh = new THREE.Shape();
+  if (arcs) arcs(sh); else { sh.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) sh.lineTo(pts[i][0], pts[i][1]); sh.closePath(); }
+  const b = bevel || 0;
+  const g = new THREE.ExtrudeGeometry(sh, { depth: Math.max(0.01, w - 2 * b), bevelEnabled: b > 0, bevelThickness: b, bevelSize: b * 0.8, bevelSegments: 2, curveSegments: 8 });
+  g.rotateY(Math.PI / 2);
+  g.translate(-(w - 2 * b) / 2, 0, 0);
+  return g;
+}
+function boxAt(x, y, z, sx, sy, sz) { const g = new THREE.BoxGeometry(sx, sy, sz); g.translate(x, y + sy / 2, z); return g; }
+function carProfile(style, L, H) {
+  const S = CAR_STYLES[style] || CAR_STYLES.sedan;
+  const F = f => L / 2 - f * L; // 앞에서 f 비율 → X
+  return {
+    S, hood: H * S.hood, deck: H * S.deck,
+    ws: F(S.ws), rf: F(S.rf), rr: F(S.rr), rw: F(S.rw),
+    fx: F(S.fw), rx: -L / 2 + S.rwh * L + 0.12, wr: S.wr,
+  };
+}
 function carGeometry(style, L, W, H, color) {
   const key = [style, L, W, H, color].join('|');
   if (_geoCache[key]) return _geoCache[key];
-  const S = CAR_STYLES[style] || CAR_STYLES.sedan;
-  const B = new GeoBuilder(), Lt = new GeoBuilder();
-  const wr = 0.34, baseY = 0.18;
-  const lowH = H * S.low - baseY;
-  // 바퀴
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) B.box(sx * (W / 2 - 0.12), 0.0, sz * (L / 2 - 0.75), 0.28, wr * 2, wr * 2, TIRE);
+  const pr = carProfile(style, L, H), S = pr.S;
+  const parts = [], lights = [];
+  const c = 0.2, wr = S.wr;
+  const tire = new THREE.CylinderGeometry(wr, wr, 0.26, 16); tire.rotateZ(Math.PI / 2);
+  const rimG = new THREE.CylinderGeometry(wr * 0.6, wr * 0.6, 0.28, 10); rimG.rotateZ(Math.PI / 2);
   if (S.truck) {
-    B.box(0, baseY, -L / 2 + 0.9, W, lowH + H * 0.4, 1.8, color);
-    B.box(0, baseY + lowH, -L / 2 + 0.9 - 0.2, W * 0.9, H * 0.3, 1.2, GLASS);
-    B.box(0, baseY, 0.9, W * 1.02, H * 0.95, L - 1.9, 0xe9e9e9); // 짐칸
+    parts.push({ g: boxAt(0, 0.45, -L / 2 + 0.95, W, H * 0.75, 1.9), c: color });
+    parts.push({ g: boxAt(0, 0.45 + H * 0.45, -L / 2 + 0.6, W * 0.92, H * 0.28, 0.9), c: GLASS });
+    parts.push({ g: boxAt(0, 0.45, 0.95, W * 1.02, H * 0.95, L - 1.95), c: 0xe9e9e9 });
+    parts.push({ g: boxAt(0, 0.35, 0, W * 0.9, 0.2, L - 0.2), c: 0x333333 });
+    for (const z of [-L / 2 + 1.0, L / 2 - 1.2]) for (const sx of [-1, 1]) {
+      const t = tire.clone(); t.translate(sx * (W / 2 - 0.15), wr, z); parts.push({ g: t, c: TIRE });
+      const r = rimG.clone(); r.translate(sx * (W / 2 - 0.14), wr, z); parts.push({ g: r, c: S.rim });
+    }
+    for (const sx of [-1, 1]) {
+      lights.push({ g: boxAt(sx * (W / 2 - 0.3), 0.75, -L / 2 - 0.02, 0.35, 0.18, 0.06), c: 0xfff6d8 });
+      lights.push({ g: boxAt(sx * (W / 2 - 0.25), 0.6, L / 2 + 0.02, 0.3, 0.2, 0.06), c: 0xe0222a });
+    }
   } else {
-    B.box(0, baseY, 0, W, lowH, L, color);
-    const cl = L * S.cab[0], co = L * S.cab[1];
-    const ch = H * S.cabH;
-    B.box(0, baseY + lowH, co, W * 0.84, ch * 0.92, cl, GLASS);
-    B.box(0, baseY + lowH + ch * 0.92, co, W * 0.82, ch * 0.08 + 0.02, cl * 0.92, color);
-    // 범퍼
-    B.box(0, baseY, -L / 2 - 0.04, W * 0.96, 0.28, 0.12, 0x2a2a2a);
-    B.box(0, baseY, L / 2 + 0.04, W * 0.96, 0.28, 0.12, 0x2a2a2a);
-    if (S.wing) B.box(0, baseY + lowH + 0.25, L / 2 - 0.3, W * 0.9, 0.08, 0.45, 0x111111);
-    if (S.taxi) { B.box(0, baseY + lowH + ch, co, 0.7, 0.28, 0.3, 0xffffff); }
+    const { hood, deck, ws, rf, rr, rw, fx, rx } = pr;
+    const R = wr + 0.07, yc = wr; // 휠 아치
+    const dx = Math.sqrt(Math.max(0.01, R * R - (c - yc) * (c - yc)));
+    const a0 = Math.atan2(c - yc, dx);
+    // 하부 차체 (벨트라인 아래)
+    const lower = extrudeSide(null, W, 0.07, sh => {
+      sh.moveTo(L / 2 - 0.1, c);
+      sh.lineTo(fx + dx, c); sh.absarc(fx, yc, R, a0, Math.PI - a0, false);
+      sh.lineTo(rx + dx, c); sh.absarc(rx, yc, R, a0, Math.PI - a0, false);
+      sh.lineTo(-L / 2 + 0.1, c);
+      sh.quadraticCurveTo(-L / 2 - 0.02, c + 0.05, -L / 2, c + 0.25);
+      sh.lineTo(-L / 2 + 0.02, deck - 0.12);
+      sh.quadraticCurveTo(-L / 2 + 0.03, deck, -L / 2 + 0.2, deck);
+      sh.lineTo(rw, deck);
+      sh.lineTo(ws, hood + 0.02);
+      sh.lineTo(L / 2 - 0.35, hood - 0.04);
+      sh.quadraticCurveTo(L / 2, hood - 0.08, L / 2, hood - 0.3);
+      sh.lineTo(L / 2 + 0.02, c + 0.18);
+      sh.quadraticCurveTo(L / 2, c, L / 2 - 0.1, c);
+    });
+    parts.push({ g: lower, c: color });
+    // 유리 (차체보다 살짝 좁게)
+    const gw = W * 0.84;
+    parts.push({ g: extrudeSide([[ws - 0.04, hood], [rf, H - 0.02], [rr, H - 0.02], [rw + 0.04, deck]], gw, 0.02), c: GLASS });
+    // 지붕
+    parts.push({ g: extrudeSide([[rf - 0.02, H - 0.07], [rr + 0.02, H - 0.07], [rr - 0.04, H + 0.03], [rf + 0.06, H + 0.03]], W * 0.86, 0.02), c: color });
+    // 필러 (A/C)
+    const pil = (x0, y0, x1, y1, t) => extrudeSide([[x0, y0], [x0 + t, y0], [x1 + t, y1], [x1, y1]], W * 0.855, 0);
+    parts.push({ g: pil(ws - 0.06, hood - 0.02, rf - 0.03, H - 0.03, 0.09), c: color });
+    parts.push({ g: pil(rw + 0.02, deck - 0.02, rr - 0.04, H - 0.03, 0.1), c: color });
+    if (S.pillar) { const bx = (rf + rr) / 2 + 0.1; parts.push({ g: pil(bx, hood - 0.02, bx - 0.02, H - 0.03, 0.1), c: 0x1a1d22 }); }
+    // 바퀴
+    for (const z of [fx, rx]) for (const sx of [-1, 1]) {
+      const t = tire.clone(); t.translate(sx * (W / 2 - 0.16), wr, -z); parts.push({ g: t, c: TIRE });
+      const r = rimG.clone(); r.translate(sx * (W / 2 - 0.15), wr, -z); parts.push({ g: r, c: S.rim });
+    }
+    // 범퍼 / 그릴 / 번호판 / 사이드미러
+    parts.push({ g: boxAt(0, c + 0.08, -L / 2 - 0.03, W * 0.9, 0.2, 0.1), c: 0x24272c });
+    parts.push({ g: boxAt(0, c + 0.08, L / 2 + 0.03, W * 0.9, 0.2, 0.1), c: 0x24272c });
+    parts.push({ g: boxAt(0, hood - 0.34, -L / 2 - 0.02, W * (S.low ? 0.5 : 0.42), S.low ? 0.1 : 0.16, 0.06), c: 0x101215 });
+    parts.push({ g: boxAt(0, c + 0.12, -L / 2 - 0.09, 0.52, 0.12, 0.02), c: 0xf2f2f2 });
+    parts.push({ g: boxAt(0, deck - 0.36, L / 2 + 0.035, 0.52, 0.12, 0.02), c: 0xf2f2f2 });
+    for (const sx of [-1, 1]) parts.push({ g: boxAt(sx * (W / 2 + 0.06), hood + 0.06, -ws + 0.15, 0.14, 0.12, 0.2), c: color });
+    if (S.taxi) { parts.push({ g: boxAt(0, H + 0.03, -(rf + rr) / 2, 0.75, 0.26, 0.32), c: 0xfafafa }); lights.push({ g: boxAt(0, H + 0.12, -(rf + rr) / 2, 0.6, 0.1, 0.34), c: 0xffb21a }); }
+    if (S.rack) for (const sx of [-1, 1]) parts.push({ g: boxAt(sx * W * 0.36, H + 0.03, -(rf + rr) / 2, 0.06, 0.06, (rf - rr) * 0.8), c: 0x2a2d33 });
+    if (S.spoiler) parts.push({ g: boxAt(0, deck + 0.02, L / 2 - 0.2, W * 0.8, 0.05, 0.25), c: color });
+    if (S.wing) {
+      parts.push({ g: boxAt(0, deck + 0.28, L / 2 - 0.25, W * 0.95, 0.05, 0.4), c: 0x111111 });
+      for (const sx of [-1, 1]) parts.push({ g: boxAt(sx * W * 0.32, deck, L / 2 - 0.25, 0.05, 0.3, 0.2), c: 0x111111 });
+      for (const sx of [-1, 1]) parts.push({ g: boxAt(sx * (W / 2 - 0.02), c + 0.25, 0.1, 0.04, 0.25, L * 0.25), c: 0x111111 }); // 사이드 흡기구
+    }
+    // 라이트
+    for (const sx of [-1, 1]) {
+      lights.push({ g: boxAt(sx * (W / 2 - 0.32), hood - 0.24, -L / 2 + 0.02, S.low ? 0.5 : 0.4, S.low ? 0.06 : 0.12, 0.08), c: 0xfff6d8 });
+      lights.push({ g: boxAt(sx * (W / 2 - 0.3), deck - 0.2, L / 2 + 0.0, 0.42, 0.1, 0.06), c: 0xe0222a });
+    }
+    if (S.low || style === 'coupe') lights.push({ g: boxAt(0, deck - 0.2, L / 2 + 0.0, W * 0.5, 0.04, 0.06), c: 0xe0222a });
   }
-  // 라이트
-  for (const sx of [-1, 1]) {
-    Lt.box(sx * (W / 2 - 0.3), baseY + lowH - 0.3, -L / 2 - 0.02, 0.38, 0.16, 0.06, 0xfff6d8);
-    Lt.box(sx * (W / 2 - 0.25), baseY + lowH - 0.28, L / 2 + 0.02, 0.4, 0.14, 0.06, 0xe0222a);
-  }
-  const res = { body: B.build(), lights: Lt.build() };
+  const res = { body: mergeParts(parts), lights: mergeParts(lights) };
   _geoCache[key] = res;
   return res;
 }
 function makeCarMesh(style, L, W, H, color) {
   const g = new THREE.Group();
   const geo = carGeometry(style, L, W, H, color);
-  const body = new THREE.Mesh(geo.body, VEH_MAT); body.castShadow = true; g.add(body);
+  const body = new THREE.Mesh(geo.body, CAR_MAT); body.castShadow = true; g.add(body);
   g.add(new THREE.Mesh(geo.lights, LIGHT_MAT));
-  g.userData.body = body;
+  g.userData.body = body; g.userData.style = style; g.userData.dims = { L, W, H }; g.userData.color = color;
   return g;
 }
+
 
 // ---- 버스 ----
 function makeBusMesh(spec) {

@@ -213,9 +213,9 @@ function updateDayNight(dt) {
   const cx = GAME.walking ? GAME.walker.x : P.x, cz = GAME.walking ? GAME.walker.z : P.z;
   sun.position.set(cx + Math.cos(sunA) * 300, Math.max(30, el * 400), cz + 150);
   sun.target.position.set(cx, 0, cz);
-  sun.intensity = clamp(el * 1.5, 0, 0.95);
+  sun.intensity = clamp(el * 1.5, 0, 0.85);
   sun.color.setHex(el < 0.3 ? 0xffc28a : 0xfff6e8);
-  GAME.hemi.intensity = 0.35 + clamp(el, 0, 1) * 0.45;
+  GAME.hemi.intensity = 0.32 + clamp(el, 0, 1) * 0.36;
   GAME.hemi.color.copy(night > 0.5 ? new THREE.Color(0x4a5a90) : new THREE.Color(0xdfefff));
   WORLD.winMat.emissiveIntensity = night * 0.9;
   WORLD.towerMat.emissiveIntensity = night * 0.85;
