@@ -8,7 +8,7 @@ const VREV = 20 / 3.6;                // 후진 최고속도
 const ACCEL = 5.2;                    // 가속 (m/s²)
 const BRAKE = 10;                     // 브레이크 (m/s²)
 const WHEELBASE = 2.7;
-const LIMIT = 950;                    // 땅 끝
+const LIMIT = 3500;                   // 땅 끝
 
 function boxGeo(w, h, l, x, y, z) {
   return new THREE.BoxGeometry(w, h, l).translate(x, y, z);
@@ -33,8 +33,10 @@ export class Car {
   constructor(scene, color = 0xd23a32) {
     this.mesh = makeCarMesh(color);
     scene.add(this.mesh);
-    this.x = 0; this.z = 0; this.h = 0;          // 위치(m), 방향(라디안, 0 = +z)
-    this.px = 0; this.pz = 0; this.ph = 0;       // 이전 물리 단계 값(화면 보간용)
+    this.x = 0; this.y = 0; this.z = 0; this.h = 0; // 위치(m), 방향(라디안, 0 = +z)
+    this.px = 0; this.py = 0; this.pz = 0; this.ph = 0; // 이전 물리 단계 값(화면 보간용)
+    this.ground = null;                           // (x, z, 지금 높이) → 서 있을 높이
+    this.bounds = [-LIMIT, -LIMIT, LIMIT, LIMIT]; // 갈 수 있는 범위 [xmin, zmin, xmax, zmax]
     this.v = 0;                                   // 속도 m/s (음수 = 후진)
     this.steer = 0;                               // 앞바퀴 각도
     this.braking = false;
@@ -43,7 +45,7 @@ export class Car {
 
   // 고정 시간 간격으로만 호출된다. inp = { steer: -1..1(+왼쪽), gas: 0..1, brake: 0..1 }
   update(dt, inp) {
-    this.px = this.x; this.pz = this.z; this.ph = this.h;
+    this.px = this.x; this.py = this.y; this.pz = this.z; this.ph = this.h;
     let v = this.v;
     const gas = inp.gas, brk = inp.brake;
 
@@ -81,18 +83,26 @@ export class Car {
     this.h += (v / WHEELBASE) * Math.tan(this.steer) * dt;
     this.x += Math.sin(this.h) * v * dt;
     this.z += Math.cos(this.h) * v * dt;
-    if (Math.abs(this.x) > LIMIT || Math.abs(this.z) > LIMIT) {
-      this.x = Math.max(-LIMIT, Math.min(LIMIT, this.x));
-      this.z = Math.max(-LIMIT, Math.min(LIMIT, this.z));
+    const B = this.bounds;
+    if (this.x < B[0] || this.x > B[2] || this.z < B[1] || this.z > B[3]) {
+      this.x = Math.max(B[0], Math.min(B[2], this.x));
+      this.z = Math.max(B[1], Math.min(B[3], this.z));
       this.v *= 0.5;
     }
+    this.y = this.ground ? this.ground(this.x, this.z, this.y) : 0;
   }
 
   // 화면 그리기 직전: 두 물리 단계 사이를 보간해 떨림을 없앤다
   sync(alpha) {
     const m = this.mesh;
-    m.position.set(this.px + (this.x - this.px) * alpha, 0, this.pz + (this.z - this.pz) * alpha);
+    m.position.set(this.px + (this.x - this.px) * alpha, this.py + (this.y - this.py) * alpha, this.pz + (this.z - this.pz) * alpha);
     m.rotation.y = this.ph + (this.h - this.ph) * alpha;
+  }
+
+  // 출발 위치에 놓기
+  place(x, z, h) {
+    this.x = this.px = x; this.z = this.pz = z; this.h = this.ph = h;
+    this.y = this.py = 0; this.v = 0;
   }
 
   get kmh() { return Math.abs(this.v) * 3.6; }
@@ -106,8 +116,8 @@ export function followCamera(camera, car, dt) {
   const p = car.mesh.position, h = car.mesh.rotation.y;
   const fx = Math.sin(h), fz = Math.cos(h);
   const back = 8 + Math.min(car.kmh, 100) * 0.02;
-  _want.set(p.x - fx * back, 3.4, p.z - fz * back);
-  _look.set(p.x + fx * 4, 1.0, p.z + fz * 4);
+  _want.set(p.x - fx * back, p.y + 3.4, p.z - fz * back);
+  _look.set(p.x + fx * 4, p.y + 1.0, p.z + fz * 4);
   if (!camReady) { camera.position.copy(_want); camLook.copy(_look); camReady = true; }
   const k = 1 - Math.exp(-dt * 5);
   camera.position.lerp(_want, k);

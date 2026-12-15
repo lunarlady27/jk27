@@ -22,6 +22,10 @@
     #gear { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 4px;
       background: rgba(0,0,0,.45); font-size: 16px; font-weight: 700; }
     #gear.rev { background: #d23a32; }
+    #attr { position: fixed; left: 50%; top: 6px; transform: translateX(-50%); font: 11px sans-serif;
+      color: #222; background: rgba(255,255,255,.7); padding: 1px 6px; border-radius: 3px; pointer-events: none; }
+    #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      font: 700 22px sans-serif; color: #fff; background: rgba(30,40,50,.6); }
     #touch { display: none; }
     body.tablet #touch { display: block; }
     body.tablet #speedo { right: 50%; transform: translateX(50%); bottom: 16px; text-align: center; }
@@ -42,6 +46,8 @@
 <body>
   <div id="stats"></div>
   <div id="settings"><label><input type="checkbox" id="opt-stats" checked> 성능 표시</label></div>
+  <div id="attr"></div>
+  <div id="loading"></div>
   <div id="speedo"><span id="speed">0</span> <small>km/h</small><span id="gear">N</span></div>
   <div id="touch">
     <div id="wheel"></div>

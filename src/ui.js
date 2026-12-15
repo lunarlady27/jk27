@@ -1,10 +1,10 @@
 // 화면: 입력(키보드·터치), 속도계, fps·draw call 표시와 설정
 const KEY = 'jamsil-show-stats';
-const MAX_WHEEL = 120;               // 터치 핸들 최대 회전(도)
+const MAX_WHEEL = 450;               // 터치 핸들: 끝에서 끝까지 2바퀴 반(±450도)
 
 export const input = { steer: 0, gas: 0, brake: 0 };
 const keys = new Set();
-const touch = { wheel: 0, wheelId: null, wheelStart: 0, wheelBase: 0, gas: false, brake: false };
+const touch = { wheel: 0, wheelId: null, wheelLast: 0, gas: false, brake: false };
 
 let statsEl, statsBox, speedEl, gearEl, wheelEl;
 let shown = true, frames = 0, time = 0, lastKmh = -1, lastGear = '';
@@ -37,20 +37,27 @@ function setupTouch() {
   wheelEl = document.getElementById('wheel');
   const angleOf = e => {
     const r = wheelEl.getBoundingClientRect();
-    return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+    const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+    if (dx * dx + dy * dy < 15 * 15) return null; // 가운데 가까이는 각도가 튀므로 무시
+    return Math.atan2(dy, dx) * 180 / Math.PI;
   };
   wheelEl.addEventListener('pointerdown', e => {
     touch.wheelId = e.pointerId;
-    touch.wheelStart = angleOf(e);
-    touch.wheelBase = touch.wheel;
+    touch.wheelLast = angleOf(e);
     wheelEl.setPointerCapture(e.pointerId);
   });
+  // 움직인 만큼 각도를 더해 간다 → 한 바퀴를 넘어 여러 바퀴 돌릴 수 있다
   wheelEl.addEventListener('pointermove', e => {
     if (e.pointerId !== touch.wheelId) return;
-    let d = angleOf(e) - touch.wheelStart;
-    if (d > 180) d -= 360;
-    if (d < -180) d += 360;
-    touch.wheel = Math.max(-MAX_WHEEL, Math.min(MAX_WHEEL, touch.wheelBase + d));
+    const a = angleOf(e);
+    if (a === null) return;
+    if (touch.wheelLast !== null) {
+      let d = a - touch.wheelLast;
+      if (d > 180) d -= 360;
+      if (d < -180) d += 360;
+      touch.wheel = Math.max(-MAX_WHEEL, Math.min(MAX_WHEEL, touch.wheel + d));
+    }
+    touch.wheelLast = a;
   });
   const release = e => { if (e.pointerId === touch.wheelId) touch.wheelId = null; };
   wheelEl.addEventListener('pointerup', release);
@@ -76,7 +83,7 @@ export function readInput(dt) {
 
   // 손을 떼면 터치 핸들이 가운데로 돌아온다
   if (wheelEl) {
-    if (touch.wheelId === null) touch.wheel *= Math.exp(-dt * 6);
+    if (touch.wheelId === null) touch.wheel *= Math.exp(-dt * 4);
     wheelEl.style.transform = `rotate(${touch.wheel.toFixed(1)}deg)`;
   }
   const keySteer = (left ? 1 : 0) - (right ? 1 : 0);
@@ -103,4 +110,16 @@ export function updateStats(dt, info) {
   statsEl.textContent = `${fps} fps\ndraw ${info.render.calls}\ntri ${info.render.triangles}`;
   frames = 0;
   time = 0;
+}
+
+// 지도 출처 표시
+export function setAttribution(text) {
+  document.getElementById('attr').textContent = text;
+}
+
+// 불러오는 중 글자 (빈 글자면 숨김)
+export function setLoading(text) {
+  const el = document.getElementById('loading');
+  el.textContent = text;
+  el.style.display = text ? '' : 'none';
 }
