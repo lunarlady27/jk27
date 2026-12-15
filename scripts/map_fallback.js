@@ -65,6 +65,45 @@ function isect(p, q, r, s) {
   return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
 }
 
+// 도로·물·공원·랜드마크를 피해 단순한 아파트 동과 낮은 건물을 채운다 (위치는 지어낸 것)
+function fillerBuildings(lines) {
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const W = { primary: 10, motorway: 6, secondary: 5, residential: 3 };
+  const segs = [];
+  ROADS.forEach(([hw], i) => { for (let k = 0; k < lines[i].length - 1; k++) segs.push([lines[i][k], lines[i][k + 1], W[hw]]); });
+  const roadDist = (x, z) => {
+    let best = Infinity;
+    for (const [a, b, w] of segs) {
+      const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz;
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2));
+      best = Math.min(best, Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z) - w);
+    }
+    return best;
+  };
+  const inPoly = (x, z, pts) => {
+    let c = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      if ((pts[i][1] > z) !== (pts[j][1] > z) && x < (pts[j][0] - pts[i][0]) * (z - pts[i][1]) / (pts[j][1] - pts[i][1]) + pts[i][0]) c = !c;
+    }
+    return c;
+  };
+  const out = [];
+  for (let x = -3050; x < 1030; x += 55) for (let z = -800; z < 1120; z += 48) {
+    const px = x + rnd() * 10, pz = z + rnd() * 10;
+    const along = rnd() < 0.5, big = rnd() < 0.7;
+    const w = big ? (along ? 46 : 14) : 18, d = big ? (along ? 14 : 46) : 18;
+    const cx = px + w / 2, cz = pz + d / 2;
+    if (roadDist(cx, cz) < Math.max(w, d) / 2 + 8) continue;
+    if (AREAS.some(([t, pts]) => (t.natural || t.leisure || t.building) && inPoly(cx, cz, pts))) continue;
+    if (Math.hypot(cx - 211, cz - 84) < 90) continue;
+    if (rnd() < 0.25) continue;
+    const lv = big ? 12 + Math.floor(rnd() * 20) : 2 + Math.floor(rnd() * 4);
+    out.push([{ building: big ? 'apartments' : 'yes', 'building:levels': String(lv) }, rect(px, pz, px + w, pz + d)]);
+  }
+  return out;
+}
+
 export function fallbackElements() {
   const out = [];
   const lines = addCrossings(ROADS);
@@ -72,7 +111,7 @@ export function fallbackElements() {
     const pts = lines[i];
     out.push({ type: 'way', id: out.length + 1, tags: { highway: hw, ...(bridge ? { bridge: 'yes' } : {}) }, nodes: pts.map(idOf), geometry: geo(pts) });
   });
-  for (const [tags, pts] of AREAS) {
+  for (const [tags, pts] of AREAS.concat(fillerBuildings(lines))) {
     const closed = pts.concat([pts[0]]);
     out.push({ type: 'way', id: out.length + 1, tags, nodes: closed.map(idOf), geometry: geo(closed) });
   }

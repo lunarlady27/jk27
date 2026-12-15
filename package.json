@@ -7,12 +7,14 @@
     "dev": "vite --host",
     "build": "vite build",
     "preview": "vite preview --host",
-    "map": "node scripts/fetch_map.js"
+    "map": "node scripts/fetch_map.js",
+    "check": "node scripts/check.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "playwright": "1.63.0",
     "vite": "^8.4.3"
   }
 }

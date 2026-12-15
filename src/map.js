@@ -91,6 +91,7 @@ export function buildMap(scene, data) {
       let l1 = Math.hypot(d1x, d1z), l2 = Math.hypot(d2x, d2z);
       if (l1 < 1e-3) { d1x = d2x; d1z = d2z; l1 = l2; }
       if (l2 < 1e-3) { d2x = d1x; d2z = d1z; l2 = l1; }
+      l1 = l1 || 1; l2 = l2 || 1;
       const n1x = -d1z / l1, n1z = d1x / l1, n2x = -d2z / l2, n2z = d2x / l2;
       let mx = n1x + n2x, mz = n1z + n2z;
       const ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml;
@@ -247,7 +248,10 @@ export function buildMap(scene, data) {
     }
   }
 
-  return { update, heightAt, start: data.start, cells: cells.size, groups: groups.size, tris: maxTris };
+  // 품질 조절: 자세한 건물·먼 건물 상자를 보여 줄 거리
+  function setDistances(detail, far) { DIST.detail = detail; DIST.far = far; lastX = 1e9; }
+
+  return { update, heightAt, setDistances, start: data.start, cells: cells.size, groups: groups.size, tris: maxTris };
 }
 
 function darker(hex) { _c.setHex(hex).multiplyScalar(0.82); return _c.getHex(); }
@@ -258,14 +262,15 @@ function addMarkings(r, cellOf) {
   const p = r.p, n = p.length / 2, ys = r.y, hw = r.w / 2;
   const lines = [];
   const laneW = r.o ? r.w / r.ln : (hw - 0.3) / r.ln;
+  // 버스 전용차로(대로 맨 오른쪽 차로)는 파란 실선으로 나눈다
+  const bus = k => r.c === 0 && r.ln >= 2 && k === r.ln - 1;
+  const lineAt = (off, k) => bus(k) ? { off, col: 0x2f6fe0, w: 0.3 } : { off, col: 0xf2f2f2, dash: true };
   if (r.o) {
-    for (let k = 1; k < r.ln; k++) lines.push({ off: -hw + k * laneW, col: 0xf2f2f2, dash: true });
+    for (let k = 1; k < r.ln; k++) lines.push(lineAt(-hw + k * laneW, k));
   } else {
     if (r.c === 0) { lines.push({ off: 0.2, col: 0xf2c200 }, { off: -0.2, col: 0xf2c200 }); }
     else lines.push({ off: 0, col: 0xf2c200 });
-    for (let k = 1; k < r.ln; k++) {
-      lines.push({ off: 0.3 + k * laneW, col: 0xf2f2f2, dash: true }, { off: -0.3 - k * laneW, col: 0xf2f2f2, dash: true });
-    }
+    for (let k = 1; k < r.ln; k++) lines.push(lineAt(0.3 + k * laneW, k), lineAt(-0.3 - k * laneW, k));
   }
   // 전체 길이
   let total = 0;
@@ -273,7 +278,6 @@ function addMarkings(r, cellOf) {
   for (let i = 1; i < n; i++) { segL[i] = Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]); total += segL[i]; }
   const s0 = r.t[0] + 1, s1 = total - r.t[1] - 1;
   if (s1 - s0 < 4) return;
-  const hwM = 0.08;
   let acc = 0;
   for (let i = 0; i < n - 1; i++) {
     const L = segL[i + 1];
@@ -282,6 +286,7 @@ function addMarkings(r, cellOf) {
     const nx = -dz, nz = dx;
     const ya = (ys ? ys[i] : 0) + MARK_Y, yb = (ys ? ys[i + 1] : 0) + MARK_Y;
     for (const ln of lines) {
+      const hwM = ln.w ? ln.w / 2 : 0.08;
       // 이 선분에서 칠할 구간들 [u0, u1] (선분 안 거리)
       const parts = [];
       if (ln.dash) {

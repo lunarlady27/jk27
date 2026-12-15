@@ -1,11 +1,8 @@
 // 지도 가공 본체: OSM 요소 → 게임용 지도(미터 좌표, 소수점 1자리)
-import { ShapeUtils, Vector2 } from 'three';
+import { clipT, ring, signedArea, centroid, triangulate, estimateHeight, buildingKind, joinRings, clip, cut } from './map_util.js';
 
-export const ORIGIN = { lat: 37.5133, lon: 127.1001 }; // 잠실역 사거리 = (0, 0)
-const KX = 111320 * Math.cos(ORIGIN.lat * Math.PI / 180), KZ = 110574;
-// x = 동쪽(m), z = 남쪽(m)
-export const toXZ = (lat, lon) => [(lon - ORIGIN.lon) * KX, -(lat - ORIGIN.lat) * KZ];
-export const toLatLon = (x, z) => [ORIGIN.lat - z / KZ, ORIGIN.lon + x / KX];
+import { ORIGIN, toXZ, toLatLon } from './map_util.js';
+export { ORIGIN, toXZ, toLatLon };
 const r1 = v => Math.round(v * 10) / 10;
 
 // 도로 종류: 0 대로(20m), 1 일반(10m), 2 골목(6m)
@@ -22,6 +19,13 @@ const BRIDGE_H = 6;                // 다리·고가 높이(층마다)
 const MIN_BRIDGE = 30;             // 이보다 짧은 다리는 땅 높이로
 const RAMP_GRADE = 0.06;           // 오르내림 경사(6%)
 export const TOWER = { lat: 37.51254, lon: 127.10249, h: 555 };
+// 목적지 (이름은 지도 글씨로만 쓴다)
+const PLACES = [
+  ['잠실역', 37.5133, 127.1001],
+  ['롯데월드타워', TOWER.lat, TOWER.lon],
+  ['잠실종합운동장', 37.5156, 127.0730],
+  ['석촌호수', 37.5095, 127.1020],
+];
 
 const smooth = t => t * t * (3 - 2 * t);
 const isOneway = t => ['yes', '1', 'true', '-1'].includes(t.oneway) || t.junction === 'roundabout' ||
@@ -185,6 +189,9 @@ export function buildMap(elements, bbox, source) {
   };
   for (const [n, l] of adj) if (isStop(n)) for (const si of l) if (!seen[si]) walk(n, si);
   segs.forEach((s, si) => { if (!seen[si]) walk(s.a, si); });
+  // 길이가 거의 0인 조각(같은 점끼리 이어진 것)은 버린다
+  const elen = e => e.ids.reduce((a, id, i) => i ? a + Math.hypot(nodes.get(id).x - nodes.get(e.ids[i - 1]).x, nodes.get(id).z - nodes.get(e.ids[i - 1]).z) : 0, 0);
+  for (let i = edges.length - 1; i >= 0; i--) if (elen(edges[i]) < 1) edges.splice(i, 1);
 
   // ---------- 4. 다리·고가 높이: 다리는 일정 높이, 이어진 길에서 부드럽게 오르내림 ----------
   const P = id => nodes.get(id);
@@ -275,6 +282,42 @@ export function buildMap(elements, bbox, source) {
     return o;
   });
 
+  // ---------- 길찾기용 점 번호, 큰 교차로 신호등 ----------
+  const nodeIdx = new Map(), gnodes = [];
+  const idxOf = id => {
+    if (!nodeIdx.has(id)) { nodeIdx.set(id, gnodes.length / 2); gnodes.push(r1(P(id).x), r1(P(id).z)); }
+    return nodeIdx.get(id);
+  };
+  edges.forEach((e, i) => { roads[i].n = [idxOf(e.ids[0]), idxOf(e.ids[e.ids.length - 1])]; });
+  // 큰 교차로 = 세 갈래 이상, 대로가 있고 일반 이상 도로가 셋 이상
+  const sigNodes = [];
+  for (const [n, list] of edgesAt) {
+    if (list.length < 3) continue;
+    const big = list.filter(ei => edges[ei].cls === 0).length;
+    const main = list.filter(ei => edges[ei].cls <= 1).length;
+    if (big >= 1 && main >= 3) sigNodes.push(n);
+  }
+  // 45m 안의 신호 교차점은 한 묶음 = 같은 신호 주기 (둘로 나뉜 대로의 교차로)
+  const inGroup = new Set(), signals = [];
+  for (const n of sigNodes) {
+    if (inGroup.has(n)) continue;
+    const g = [], stack = [n];
+    inGroup.add(n);
+    while (stack.length) {
+      const m = stack.pop(); g.push(m);
+      for (const o of sigNodes) {
+        if (!inGroup.has(o) && Math.hypot(P(o).x - P(m).x, P(o).z - P(m).z) < 45) { inGroup.add(o); stack.push(o); }
+      }
+    }
+    let axis = 0, found = false;
+    for (const m of g) for (const ei of edgesAt.get(m)) {
+      if (found || edges[ei].cls !== 0) continue;
+      const e = edges[ei], [dx, dz] = outDir(e, e.ids[0] === m);
+      axis = Math.atan2(dx, dz); found = true;
+    }
+    signals.push({ n: g.map(idxOf), a: Math.round(axis * 1000) / 1000 });
+  }
+
   // ---------- 6. 건물 (높이 정보 → 층수 → 종류·크기로 추정) ----------
   let tower = toXZ(TOWER.lat, TOWER.lon);
   const buildings = [];
@@ -334,126 +377,34 @@ export function buildMap(elements, bbox, source) {
     }
   }
 
+  // ---------- 9. 목적지 4곳: 표지 위치와 가장 가까운 도로 위 점 ----------
+  const places = PLACES.map(([name, lat, lon]) => {
+    const [lx, lz] = name === '롯데월드타워' ? tower : toXZ(lat, lon);
+    let best = null, bd = Infinity;
+    for (const r of roads) {
+      if (r.c > 1 || r.y) continue;
+      for (let i = 0; i < r.p.length - 2; i += 2) {
+        const ax = r.p[i], az = r.p[i + 1], dx = r.p[i + 2] - ax, dz = r.p[i + 3] - az, L2 = dx * dx + dz * dz;
+        if (L2 < 1) continue;
+        const t = Math.max(0, Math.min(1, ((lx - ax) * dx + (lz - az) * dz) / L2));
+        const qx = ax + dx * t, qz = az + dz * t, d = Math.hypot(qx - lx, qz - lz);
+        if (d < bd) { bd = d; best = { x: r1(qx), z: r1(qz), h: Math.round(Math.atan2(dx, dz) * 1000) / 1000 }; }
+      }
+    }
+    return { name, lx: r1(lx), lz: r1(lz), ...(best || { x: r1(lx), z: r1(lz), h: 0 }) };
+  });
+
   const deg2 = degree();
   return {
     v: 1, source, attribution: '© OpenStreetMap contributors',
     origin: ORIGIN, rect: [xmin, zmin, xmax, zmax].map(r1),
     stats: {
-      roads: roads.length, roadKm: r1(roadLen / 1000), junctions: junctions.length / 4,
+      roads: roads.length, signals: signals.length, roadKm: r1(roadLen / 1000), junctions: junctions.length / 4,
       buildings: buildings.length, water: water.length, parks: parks.length,
       deadEndsBefore, deadEnds: deadEnds(deg2), edgeEnds: edgeNode.size,
     },
-    roads, junctions, buildings, water, parks,
+    roads, nodes: gnodes, signals, places, junctions, buildings, water, parks,
     tower: { x: r1(tower[0]), z: r1(tower[1]), h: TOWER.h },
     start,
   };
-}
-
-// ---------- 도우미 ----------
-// 안쪽 점 a에서 바깥 점 b로 갈 때 사각형 경계를 만나는 비율 t
-function clipT(a, b, xmin, zmin, xmax, zmax) {
-  let t = 1;
-  const dx = b[0] - a[0], dz = b[1] - a[1];
-  if (dx > 0 && b[0] > xmax) t = Math.min(t, (xmax - a[0]) / dx);
-  if (dx < 0 && b[0] < xmin) t = Math.min(t, (xmin - a[0]) / dx);
-  if (dz > 0 && b[1] > zmax) t = Math.min(t, (zmax - a[1]) / dz);
-  if (dz < 0 && b[1] < zmin) t = Math.min(t, (zmin - a[1]) / dz);
-  return Math.max(0, t);
-}
-function ring(geo) {
-  const pts = [];
-  for (const g of geo) {
-    if (!g) continue;
-    const [x, z] = toXZ(g.lat, g.lon);
-    const l = pts[pts.length - 1];
-    if (!l || Math.hypot(l[0] - x, l[1] - z) > 0.5) pts.push([x, z]);
-  }
-  if (pts.length > 2) {
-    const a = pts[0], l = pts[pts.length - 1];
-    if (Math.hypot(a[0] - l[0], a[1] - l[1]) < 0.5) pts.pop();
-  }
-  if (signedArea(pts) < 0) pts.reverse(); // 모든 고리를 같은 방향으로
-  return pts;
-}
-function signedArea(p) {
-  let a = 0;
-  for (let i = 0; i < p.length; i++) { const q = p[(i + 1) % p.length]; a += p[i][0] * q[1] - q[0] * p[i][1]; }
-  return a / 2;
-}
-function centroid(p) {
-  let x = 0, z = 0;
-  for (const q of p) { x += q[0]; z += q[1]; }
-  return [x / p.length, z / p.length];
-}
-function triangulate(pts) {
-  const faces = ShapeUtils.triangulateShape(pts.map(([x, z]) => new Vector2(x, z)), []);
-  if (!faces.length) return null;
-  return faces.flat();
-}
-function estimateHeight(type, area) {
-  const F = 3.2;
-  switch (type) {
-    case 'apartments': return (area > 400 ? 20 : 8) * F;
-    case 'house': case 'detached': case 'semidetached_house': case 'hut': case 'shed': case 'garage': case 'garages': return 2 * F;
-    case 'office': return 12 * F;
-    case 'commercial': return 6 * F;
-    case 'retail': case 'kiosk': return 3 * F;
-    case 'school': case 'university': case 'hospital': case 'public': case 'civic': return 5 * F;
-    case 'church': return 4 * F;
-    case 'industrial': case 'warehouse': return 2 * F;
-    case 'stadium': return 12 * F;
-    default: return (area < 100 ? 2 : area < 300 ? 3 : area < 1000 ? 5 : 8) * F;
-  }
-}
-function buildingKind(type) {
-  if (type === 'apartments' || type === 'residential') return 0;
-  if (['office', 'commercial', 'retail', 'hotel'].includes(type)) return 1;
-  if (['house', 'detached', 'semidetached_house'].includes(type)) return 2;
-  if (['school', 'university', 'hospital', 'public', 'civic', 'stadium', 'church'].includes(type)) return 3;
-  return 4;
-}
-// 여러 선 조각을 끝점끼리 이어 고리로
-function joinRings(parts) {
-  const same = (a, b) => Math.abs(a.lat - b.lat) < 1e-7 && Math.abs(a.lon - b.lon) < 1e-7;
-  const left = parts.map(p => p.filter(Boolean)).filter(p => p.length > 1);
-  const rings = [];
-  while (left.length) {
-    let cur = left.shift().slice();
-    for (let changed = true; changed && !same(cur[0], cur[cur.length - 1]);) {
-      changed = false;
-      for (let i = 0; i < left.length; i++) {
-        const p = left[i], end = cur[cur.length - 1];
-        if (same(p[0], end)) cur = cur.concat(p.slice(1));
-        else if (same(p[p.length - 1], end)) cur = cur.concat(p.slice(0, -1).reverse());
-        else continue;
-        left.splice(i, 1); changed = true; break;
-      }
-    }
-    rings.push(cur);
-  }
-  return rings;
-}
-// 사각형으로 다각형 자르기 (Sutherland–Hodgman)
-function clip(pts, R) {
-  const edges = [
-    [p => p[0] >= R.xmin, (a, b) => cut(a, b, 0, R.xmin)],
-    [p => p[0] <= R.xmax, (a, b) => cut(a, b, 0, R.xmax)],
-    [p => p[1] >= R.zmin, (a, b) => cut(a, b, 1, R.zmin)],
-    [p => p[1] <= R.zmax, (a, b) => cut(a, b, 1, R.zmax)],
-  ];
-  let out = pts;
-  for (const [ins, isect] of edges) {
-    const src = out; out = [];
-    for (let i = 0; i < src.length; i++) {
-      const a = src[i], b = src[(i + 1) % src.length];
-      if (ins(a)) { out.push(a); if (!ins(b)) out.push(isect(a, b)); }
-      else if (ins(b)) out.push(isect(a, b));
-    }
-    if (!out.length) return out;
-  }
-  return out;
-}
-function cut(a, b, axis, v) {
-  const t = (v - a[axis]) / (b[axis] - a[axis]);
-  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 }

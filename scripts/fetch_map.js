@@ -74,7 +74,7 @@ async function main() {
   fs.writeFileSync(OUT, JSON.stringify(map));
   const s = map.stats;
   console.log(`\n완료: ${OUT} (${(fs.statSync(OUT).size / 1024 / 1024).toFixed(2)} MB, 출처: ${source === 'osm' ? 'OpenStreetMap' : '손으로 만든 지도'})`);
-  console.log(`  도로 ${s.roads}개 (총 ${s.roadKm} km), 교차로 ${s.junctions}개, 건물 ${s.buildings}개, 물 ${s.water}개, 공원 ${s.parks}개`);
+  console.log(`  도로 ${s.roads}개 (총 ${s.roadKm} km), 교차로 ${s.junctions}개, 신호 교차로 ${s.signals}곳, 건물 ${s.buildings}개, 물 ${s.water}개, 공원 ${s.parks}개`);
   console.log(`  끊긴 도로 끝: 합치기 전 ${s.deadEndsBefore}개 → 3m 합치기 후 ${s.deadEnds}개 (지도 가장자리에서 잘린 끝 ${s.edgeEnds}개는 제외)`);
 }
 

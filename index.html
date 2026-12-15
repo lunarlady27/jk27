@@ -5,55 +5,153 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>잠실 드라이브</title>
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc4e4; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc4e4;
+      font-family: 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
     canvas { display: block; touch-action: none; }
+    button { font-family: inherit; }
+    .hud { display: none; }
+    body.playing .hud { display: block; }
     #stats {
       position: fixed; left: 8px; top: 8px; padding: 4px 8px; border-radius: 4px;
       font: 12px/1.4 monospace; color: #fff; background: rgba(0, 0, 0, 0.55);
       pointer-events: none; white-space: pre;
     }
-    #settings { position: fixed; right: 8px; top: 8px; font: 13px sans-serif; color: #fff;
-      background: rgba(0, 0, 0, 0.55); padding: 4px 8px; border-radius: 4px; }
+    #exit { position: fixed; left: 8px; bottom: 12px; padding: 6px 12px; border: 0; border-radius: 6px;
+      background: rgba(0,0,0,.55); color: #fff; font-size: 13px; cursor: pointer; }
+    #side { position: fixed; right: 10px; top: 10px; width: 176px; text-align: center; }
+    #minimap { width: 176px; height: 176px; border-radius: 50%; display: block;
+      box-shadow: 0 2px 10px rgba(0,0,0,.35); background: #d8d4c6; }
+    /* 지도 출처: 게임 화면에는 안 보이고, 실제 지도 데이터일 때만 첫 화면 구석에 작게 */
+    #attr { position: fixed; right: 8px; bottom: 6px; font-size: 10px; color: rgba(255,255,255,.6); }
+    #attr:empty { display: none; }
+    #settings { margin-top: 4px; font-size: 12px; color: #fff; background: rgba(0, 0, 0, 0.55);
+      padding: 3px 8px; border-radius: 4px; display: inline-block; }
     #settings label { cursor: pointer; }
-    #speedo { position: fixed; right: 24px; bottom: 20px; color: #fff; font-family: sans-serif;
+    #mission { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); min-width: 240px;
+      padding: 8px 16px; border-radius: 10px; background: rgba(15,23,32,.78); color: #fff; text-align: center;
+      font-size: 14px; line-height: 1.5; pointer-events: none; }
+    #mission:empty { display: none; }
+    #mission b { font-size: 18px; color: #ffd84d; }
+    #toast { position: fixed; left: 50%; top: 34%; transform: translateX(-50%); padding: 10px 22px; border-radius: 10px;
+      background: rgba(15,23,32,.85); color: #fff; font-size: 20px; font-weight: 700; pointer-events: none;
+      opacity: 0; transition: opacity .3s; }
+    #toast.on { opacity: 1; }
+    #speedo { position: fixed; right: 24px; bottom: 20px; color: #fff;
       text-align: right; text-shadow: 0 1px 4px rgba(0,0,0,.6); pointer-events: none; }
     #speed { font-size: 56px; font-weight: 700; line-height: 1; }
     #speedo small { font-size: 14px; opacity: .85; }
     #gear { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 4px;
       background: rgba(0,0,0,.45); font-size: 16px; font-weight: 700; }
     #gear.rev { background: #d23a32; }
-    #attr { position: fixed; left: 50%; top: 6px; transform: translateX(-50%); font: 11px sans-serif;
-      color: #222; background: rgba(255,255,255,.7); padding: 1px 6px; border-radius: 3px; pointer-events: none; }
     #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-      font: 700 22px sans-serif; color: #fff; background: rgba(30,40,50,.6); }
+      font-size: 22px; font-weight: 700; color: #fff; background: rgba(30,40,50,.75); z-index: 20; }
     #touch { display: none; }
-    body.tablet #touch { display: block; }
+    body.tablet.playing #touch { display: block; }
+    body.tablet #exit { top: 100px; bottom: auto; }
+    #view { position: fixed; left: 100px; bottom: 12px; padding: 6px 12px; border: 0; border-radius: 6px;
+      background: rgba(0,0,0,.55); color: #fff; font-size: 13px; cursor: pointer; }
+    body.tablet #view { top: 100px; bottom: auto; }
     body.tablet #speedo { right: 50%; transform: translateX(50%); bottom: 16px; text-align: center; }
+    /* 귀여운 핸들: 분홍 고리 + 노란 가운데 + 하트 */
     #wheel { position: fixed; left: 28px; bottom: 28px; width: 190px; height: 190px; border-radius: 50%;
-      border: 18px solid rgba(20,20,20,.75); box-sizing: border-box; touch-action: none; }
-    #wheel::before { content: ''; position: absolute; left: 50%; top: 50%; width: 100%; height: 16px;
-      background: rgba(20,20,20,.75); transform: translate(-50%, -50%); }
-    #wheel::after { content: ''; position: absolute; left: 50%; top: -18px; width: 10px; height: 18px;
-      background: #f2b705; transform: translateX(-50%); }
+      border: 20px solid #ff9ec4; box-sizing: border-box; touch-action: none;
+      background: radial-gradient(circle at 50% 4%, #fff 0 7px, transparent 8px);
+      box-shadow: 0 5px 0 #e0789f, inset 0 3px 0 rgba(255,255,255,.5); }
+    #wheel::before { content: ''; position: absolute; left: 50%; top: 50%; width: 104%; height: 20px;
+      border-radius: 10px; background: #ff9ec4; transform: translate(-50%, -50%); }
+    #wheel::after { content: '♥'; position: absolute; left: 50%; top: 50%; width: 58px; height: 58px; border-radius: 50%;
+      background: #ffe27a; color: #ff5c93; font-size: 30px; line-height: 58px; text-align: center;
+      transform: translate(-50%, -50%); box-shadow: 0 3px 0 #e8be3c; }
     .pedal { position: fixed; bottom: 28px; border-radius: 12px; background: rgba(20,20,20,.7);
-      color: #fff; font: 700 16px sans-serif; display: flex; align-items: flex-end; justify-content: center;
+      color: #fff; font-size: 16px; font-weight: 700; display: flex; align-items: flex-end; justify-content: center;
       padding-bottom: 12px; box-sizing: border-box; touch-action: none; user-select: none; -webkit-user-select: none; }
     .pedal.on { background: rgba(80,80,80,.85); }
     #pedal-gas { right: 28px; width: 90px; height: 170px; }
     #pedal-brake { right: 134px; width: 120px; height: 110px; }
+
+    /* 첫 화면: 큰 출발 버튼 하나와 카드 */
+    #title { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 22px; background: linear-gradient(180deg, rgba(12,22,36,.55), rgba(12,22,36,.85)); color: #fff; z-index: 10; }
+    body.playing #title { display: none; }
+    #title h1 { margin: 0; font-size: 42px; letter-spacing: 2px; }
+    #cards { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; padding: 0 16px; }
+    .card { width: 230px; padding: 16px; border-radius: 16px; background: rgba(255,255,255,.1); border: 3px solid transparent;
+      cursor: pointer; text-align: left; transition: background .15s; }
+    .card.on { border-color: #ffd84d; background: rgba(255,255,255,.18); }
+    .card h2 { margin: 0 0 6px; font-size: 21px; }
+    .card p { margin: 0 0 10px; font-size: 13px; opacity: .85; line-height: 1.45; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { padding: 5px 10px; border-radius: 999px; border: 0; background: rgba(255,255,255,.16); color: #fff; font-size: 13px; cursor: pointer; }
+    .chip.on { background: #ffd84d; color: #222; font-weight: 700; }
+    #go { padding: 16px 80px; border: 0; border-radius: 999px; background: #ffd84d; color: #1d1d1d;
+      font-size: 28px; font-weight: 800; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+    #result { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.45); z-index: 15; }
+    #result.on { display: flex; }
+    #result .box { min-width: 280px; padding: 24px 28px; border-radius: 16px; background: #fff; color: #222; text-align: center; }
+    #result h2 { margin: 0 0 10px; }
+    #result .rows { font-size: 16px; line-height: 1.8; margin-bottom: 14px; }
+    #result button { margin: 0 6px; padding: 10px 20px; border: 0; border-radius: 999px; font-size: 16px; cursor: pointer; }
+    #again { background: #ffd84d; } #home { background: #e3e6ea; }
   </style>
 </head>
 <body>
-  <div id="stats"></div>
-  <div id="settings"><label><input type="checkbox" id="opt-stats" checked> 성능 표시</label></div>
-  <div id="attr"></div>
   <div id="loading"></div>
-  <div id="speedo"><span id="speed">0</span> <small>km/h</small><span id="gear">N</span></div>
+
+  <div id="title">
+    <h1>잠실 드라이브</h1>
+    <div id="cards">
+      <div class="card on" data-mode="dest">
+        <h2>목적지 운전</h2>
+        <p>미니맵 화살표와 길 안내 선을 따라 목적지까지 가요.</p>
+        <div class="chips" data-key="dest">
+          <button class="chip on" data-v="random">무작위</button>
+          <button class="chip" data-v="잠실역">잠실역</button>
+          <button class="chip" data-v="롯데월드타워">롯데월드타워</button>
+          <button class="chip" data-v="잠실종합운동장">종합운동장</button>
+          <button class="chip" data-v="석촌호수">석촌호수</button>
+        </div>
+      </div>
+      <div class="card" data-mode="free">
+        <h2>자유 운전</h2>
+        <p>시간과 날씨를 골라 마음대로 달려요.</p>
+        <div class="chips" data-key="time">
+          <button class="chip on" data-v="day">낮</button>
+          <button class="chip" data-v="evening">저녁</button>
+          <button class="chip" data-v="night">밤</button>
+        </div>
+        <div class="chips" data-key="weather" style="margin-top:6px">
+          <button class="chip on" data-v="clear">맑음</button>
+          <button class="chip" data-v="rain">비</button>
+        </div>
+      </div>
+      <div class="card" data-mode="bus">
+        <h2>버스 미션</h2>
+        <p>버스를 몰고 정류장 4곳을 차례로. 노란 칸에 멈추면 문이 열리고 승객이 타고 내려요.</p>
+      </div>
+    </div>
+    <button id="go">출발</button>
+    <div id="attr"></div>
+  </div>
+
+  <div class="hud">
+    <div id="stats"></div>
+    <button id="exit">처음으로</button>
+    <button id="view">1인칭 (C)</button>
+    <div id="side">
+      <canvas id="minimap" width="176" height="176"></canvas>
+      <div id="settings"><label><input type="checkbox" id="opt-stats" checked> 성능 표시</label></div>
+    </div>
+    <div id="mission"></div>
+    <div id="speedo"><span id="speed">0</span> <small>km/h</small><span id="gear">N</span></div>
+  </div>
+  <div id="toast"></div>
   <div id="touch">
     <div id="wheel"></div>
     <div class="pedal" id="pedal-brake">브레이크</div>
     <div class="pedal" id="pedal-gas">가속</div>
   </div>
+  <div id="result"><div class="box"><h2 id="res-title"></h2><div class="rows" id="res-rows"></div>
+    <button id="again">다시 하기</button><button id="home">처음으로</button></div></div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
