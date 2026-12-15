@@ -1,4 +1,6 @@
-// 화면: 입력(키보드·터치), 속도계, fps·draw call 표시와 설정, 첫 화면, 미니맵, 안내·결과
+// 화면: 입력(키보드·터치), 운전석 버튼, 계기판, fps·draw call 표시와 설정, 첫 화면, 미니맵, 안내·결과
+import { drawCluster, stateOf, loadCluster } from './cluster.js';
+import { setMuted } from './audio.js';
 const KEY = 'jamsil-show-stats';
 const MAX_WHEEL = 450;               // 터치 핸들: 끝에서 끝까지 2바퀴 반(±450도)
 
@@ -6,8 +8,9 @@ export const input = { steer: 0, gas: 0, brake: 0 };
 const keys = new Set();
 const touch = { wheel: 0, wheelId: null, wheelLast: 0, gas: false, brake: false };
 
-let statsEl, statsBox, speedEl, gearEl, wheelEl;
-let shown = true, frames = 0, time = 0, lastKmh = -1, lastGear = '';
+let statsEl, statsBox, wheelEl, clusterEl;
+let shown = true, frames = 0, time = 0, clusterT = 0, clusterCfg = loadCluster();
+let actionFn = () => {}, workshopFn = () => {};
 let autoInput = null;
 export let fpsNow = 60;
 // 자동 검사용: 사람 대신 입력을 채우는 함수
@@ -16,8 +19,17 @@ export function setAutoInput(fn) { autoInput = fn; }
 export function initUI(tablet) {
   statsEl = document.getElementById('stats');
   statsBox = document.getElementById('opt-stats');
-  speedEl = document.getElementById('speed');
-  gearEl = document.getElementById('gear');
+  clusterEl = document.getElementById('cluster');
+  // 소리 켜기/끄기
+  const snd = document.getElementById('opt-sound');
+  snd.checked = localStorage.getItem('jk27.sound') !== '0'; setMuted(!snd.checked);
+  snd.addEventListener('change', () => { setMuted(!snd.checked); localStorage.setItem('jk27.sound', snd.checked ? '1' : '0'); });
+  // 운전석 버튼 (화면)
+  document.getElementById('controls').addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (b) { actionFn(b.dataset.act); b.blur(); }
+  });
+  document.querySelectorAll('[data-make]').forEach(b => b.addEventListener('click', () => workshopFn(b.dataset.make)));
   shown = localStorage.getItem(KEY) !== '0';
   statsBox.checked = shown;
   statsEl.style.display = shown ? '' : 'none';
@@ -29,7 +41,10 @@ export function initUI(tablet) {
 
   addEventListener('keydown', e => {
     keys.add(e.code); if (e.code.startsWith('Arrow')) e.preventDefault();
-    if (e.code === 'KeyC' && !e.repeat) toggleView();
+    if (e.repeat) return;
+    if (e.code === 'KeyC') toggleView();
+    const act = { KeyE: 'ignition', Space: 'park', KeyQ: 'front', KeyF: 'rear' }[e.code];
+    if (act) { e.preventDefault(); actionFn(act); }
   });
   document.getElementById('view').addEventListener('click', toggleView);
   setViewLabel();
@@ -102,12 +117,41 @@ export function readInput(dt) {
   input.brake = down || touch.brake ? 1 : 0;
 }
 
-// 속도계: 값이 바뀔 때만 글자를 고친다
-export function updateSpeed(car) {
-  const kmh = Math.round(car.kmh);
-  if (kmh !== lastKmh) { speedEl.textContent = kmh; lastKmh = kmh; }
-  const gear = car.v < -0.1 || car.reverse ? 'R' : car.kmh < 0.5 ? 'N' : 'D';
-  if (gear !== lastGear) { gearEl.textContent = gear; gearEl.className = gear === 'R' ? 'rev' : ''; lastGear = gear; }
+export function onAction(fn) { actionFn = fn; }
+export function onWorkshop(fn) { workshopFn = fn; }
+export function setClusterCfg(cfg) { clusterCfg = cfg; }
+
+// 계기판: 1초에 15번 그린다. 버튼 표시(켜짐/꺼짐)도 함께. 다시 그렸으면 true
+let lastBtn = '';
+export function updateCluster(car, doors, stop, dt, first) {
+  clusterT += dt;
+  const bus = car.kind === 'bus';
+  const btn = `${car.engineOn}|${car.parkBrake}|${doors[0]}|${doors[1]}|${bus}|${first}`;
+  if (btn !== lastBtn) {
+    lastBtn = btn;
+    const set = (act, on, label) => { const el = document.querySelector(`[data-act="${act}"]`); el.classList.toggle('on', on); if (label) el.querySelector('b').textContent = label; };
+    set('ignition', car.engineOn, car.engineOn ? '시동 끄기' : '시동');
+    set('park', car.parkBrake, car.parkBrake ? '사이드 걸림' : '사이드 풀림');
+    set('front', doors[0], doors[0] ? '앞문 닫기' : '앞문 열기');
+    set('rear', doors[1], doors[1] ? '뒷문 닫기' : '뒷문 열기');
+    document.body.classList.toggle('isbus', bus);
+    clusterEl.style.visibility = first ? 'hidden' : '';
+    document.body.classList.toggle('fp', first);   // 1인칭에서는 운전석 계기판에 보인다
+  }
+  if (clusterT < 1 / 15) return false;
+  clusterT = 0;
+  drawCluster(clusterEl, clusterCfg, stateOf(car, doors, stop));
+  return true;
+}
+export const clusterCanvas = () => clusterEl;
+
+// 버스 미션 카드: 내가 만든 버스 고르기
+export function renderBusChips(list) {
+  const box = document.querySelector('.chips[data-key="bus"]');
+  const cur = Math.min(+(box.querySelector('.on')?.dataset.v || 0), list.length - 1);
+  box.innerHTML = list.map((b, i) => `<button class="chip${i === cur ? ' on' : ''}" data-v="${i}"></button>`).join('');
+  box.querySelectorAll('.chip').forEach((c, i) => { c.textContent = `${list[i].route} ${list[i].name}`; });
+  if (titleChoice) titleChoice.bus = String(cur);
 }
 
 // 0.5초마다 한 번만 fps 글자를 바꾼다
@@ -135,8 +179,9 @@ export function setLoading(text) {
 }
 
 // ---------- 첫 화면: 카드 고르고 '출발' ----------
+let titleChoice = null;
 export function initTitle(onGo) {
-  const choice = { mode: 'dest', dest: 'random', time: 'day', weather: 'clear' };
+  const choice = titleChoice = { mode: 'dest', dest: 'random', time: 'day', weather: 'clear', bus: '0' };
   document.querySelectorAll('.card').forEach(card => card.addEventListener('click', () => {
     document.querySelectorAll('.card').forEach(c => c.classList.toggle('on', c === card));
     choice.mode = card.dataset.mode;

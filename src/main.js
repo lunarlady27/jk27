@@ -1,11 +1,15 @@
 // 시작: 렌더러, 장면, 지도 불러오기, 놀이 고르기, 고정 시간 간격 게임 루프, 품질 자동 조절
 import * as THREE from 'three';
 import * as UI from './ui.js';
-import { Car, followCamera, resetCamera } from './car.js';
+import { Car, followCamera, resetCamera, setCockpitScreen, cockpitScreenDirty } from './car.js';
 import { loadMap, buildMap } from './map.js';
 import { createTraffic } from './traffic.js';
 import { createEnv } from './env.js';
 import { createRouter, addPlaceLabels, makeGoalMarker, makeBusStops, busRoute } from './game.js';
+import * as A from './audio.js';
+import { createBusMission } from './mission.js';
+import { loadBuses, animateDoors } from './bus.js';
+import { openBusMaker, openClusterMaker } from './workshop.js';
 
 const STEP = 1 / 60;      // 물리 고정 시간 간격
 const MAX_FRAME = 0.1;    // 한 프레임 최대 시간(이보다 길면 잘라서 순간이동 방지)
@@ -53,6 +57,7 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 UI.initUI(TABLET);
+setCockpitScreen(UI.clusterCanvas());
 
 // ---------- 품질 자동 조절: 느리면 해상도 → 먼 건물 → 다른 차 순서로 낮춘다 ----------
 const QUALITY = [
@@ -90,10 +95,10 @@ async function start() {
     traffic.setMax(q.cars);
   }
 
-  function makeVehicle(kind) {
-    if (car && car.kind === kind) return;
+  function makeVehicle(kind, cfg = null) {
+    if (car && car.kind === kind && !cfg && !car.cfg) return;
     if (car) car.dispose(scene);
-    car = new Car(scene, kind, kind === 'bus' ? 0x2f9a56 : 0xd23a32, TABLET);
+    car = new Car(scene, kind, kind === 'bus' ? 0x2f9a56 : 0xd23a32, TABLET, cfg);
     car.ground = map.heightAt;
     car.bounds = data.rect;
   }
@@ -106,8 +111,14 @@ async function start() {
     G.mode = choice.mode;
     UI.hideResult();
     if (G.bus) { G.bus.stops.dispose(); G.bus = null; }
-    makeVehicle(G.mode === 'bus' ? 'bus' : 'car');
+    A.initAudio(); A.engineOff();
+    const buses = loadBuses();
+    makeVehicle(G.mode === 'bus' ? 'bus' : 'car', G.mode === 'bus' ? buses[Math.min(+choice.bus || 0, buses.length - 1)] : null);
     car.place(data.start.x, data.start.z, data.start.h);
+    // 시동 꺼짐, 사이드브레이크 걸림, 문 닫힘으로 시작한다
+    ctl.doors[0] = ctl.doors[1] = false; ctl.starting = false;
+    car.engineOn = false; car.parkBrake = true;
+    if (AUTOTEST) { car.engineOn = true; car.parkBrake = false; car.air = 9; }
     resetCamera();
     traffic.reset();
     const time = G.mode === 'free' ? choice.time : 'day', rain = G.mode === 'free' && choice.weather === 'rain';
@@ -141,74 +152,103 @@ async function start() {
         }
         fx = s.x; fz = s.z; fh = s.h;
       }
-      G.bus = { stops: makeBusStops(scene, data, stops), list: stops, i: 0, waiting: stops.map(s => s.board), riders: 0, carried: 0, open: false, stopT: 0, stepT: 0, warned: false };
-      G.bus.stops.setWaiting(G.bus.waiting);
-      G.bus.stops.highlight(0);
+      const busStops = makeBusStops(scene, data, stops);
+      G.bus = {
+        stops: busStops,
+        mission: createBusMission({
+          stops: busStops, list: stops, ui: UI.setMission, toast: UI.toast, finish,
+          auto: AUTOTEST ? { doors: (work, rear) => { setDoor(0, work); setDoor(1, work && rear); } } : null,
+        }),
+      };
       setBusGoal();
-      UI.toast('첫 정류장 노란 칸에 멈추세요');
+      UI.toast('시동(E) → 사이드브레이크 풀기(Space) → 첫 정류장으로!');
     } else {
-      UI.toast('자유 운전');
+      UI.toast('시동(E)을 걸고 사이드브레이크(Space)를 풀어요');
     }
     UI.showTitle(false);
     G.playing = true;
   }
   function setBusGoal() {
-    const b = G.bus, z = b.stops.zones[b.i], s = b.list[b.i];
-    G.goal = { x: z.zx, z: z.zz, name: s.name };
-    marker.position.set(z.zx, 0, z.zz); marker.visible = true;
+    const g = G.bus.mission.goal;
+    G.goal = g; G.busIndex = G.bus.mission.index;
+    marker.position.set(g.x, 0, g.z); marker.visible = true;
     G.route = null; G.routeTimer = 0;
   }
+
+  // ---------- 운전석 버튼: 시동, 사이드브레이크, 앞문·뒷문 ----------
+  const ctl = { doors: [false, false], starting: false, warnT: 0 };
+  function setDoor(i, open) {
+    if (ctl.doors[i] === open) return;
+    ctl.doors[i] = open; A.door(open);
+  }
+  function action(name) {
+    if (!G.playing || !car) return;
+    const bus = car.kind === 'bus', type = bus && car.cfg ? car.cfg.engine : 'gas';
+    if (name === 'ignition') {
+      if (ctl.starting) return;
+      if (!car.engineOn) {
+        ctl.starting = true;
+        UI.toast(type === 'electric' ? '전원 켜는 중…' : '시동 거는 중…');
+        A.starter(car.kind, type, () => {
+          ctl.starting = false;
+          if (!G.playing) return;
+          car.engineOn = true; A.engineOn(car.kind, type);
+          UI.toast(bus && car.air < 5.5 ? '시동 걸림 · 공기압이 오를 때까지 잠깐 기다려요' : '시동 걸림');
+        });
+      } else if (car.kmh < 1) { car.engineOn = false; A.engineOff(); UI.toast('시동 끔'); }
+      else UI.toast('멈춘 뒤에 시동을 끌 수 있어요');
+    } else if (name === 'park') {
+      if (!car.parkBrake) {
+        if (car.kmh > 5) { UI.toast('속도를 줄인 뒤에 사이드브레이크를 걸어요'); return; }
+        car.parkBrake = true; A.airBrake(true);
+      } else {
+        if (bus && car.air < 5.5) { A.beep(); UI.toast(`공기압이 부족해요 (${car.air.toFixed(1)} bar) · 시동을 걸고 기다려요`); return; }
+        car.parkBrake = false; A.airBrake(false);
+      }
+    } else if ((name === 'front' || name === 'rear') && bus) {
+      const i = name === 'front' ? 0 : 1;
+      if (!ctl.doors[i] && car.kmh > 3) { A.beep(); UI.toast('멈춘 뒤에 문을 열 수 있어요'); return; }
+      setDoor(i, !ctl.doors[i]);
+    }
+  }
+  UI.onAction(action);
+  // 가속 페달을 밟았는데 안 나갈 때 이유 알려 주기 (문 열림이면 가속 막힘 = 도어 인터록)
+  const drive = { steer: 0, gas: 0, brake: 0 };
+  function driveInput() {
+    const i = UI.input;
+    drive.steer = i.steer; drive.brake = i.brake; drive.gas = i.gas;
+    const doorOpen = ctl.doors[0] || ctl.doors[1];
+    if (doorOpen) drive.gas = 0;
+    if (i.gas > 0 && ctl.warnT <= 0) {
+      const why = !car.engineOn ? '시동(E)을 먼저 걸어 주세요' : car.parkBrake ? '사이드브레이크(Space)를 풀어 주세요' : doorOpen ? '문이 열려 있으면 출발할 수 없어요' : '';
+      if (why) { UI.toast(why); ctl.warnT = 2.5; }
+    }
+    return drive;
+  }
+
+  // 만들기 화면 (첫 화면 버튼)
+  UI.onWorkshop(which => {
+    if (which === 'bus') openBusMaker(() => UI.renderBusChips(loadBuses()));
+    else openClusterMaker(cfg => UI.setClusterCfg(cfg));
+  });
+  UI.renderBusChips(loadBuses());
   function backToTitle() {
     G.playing = false;
     marker.visible = false;
     if (G.bus) { G.bus.stops.dispose(); G.bus = null; }
+    A.engineOff();
     UI.setMission('');
     UI.showTitle(true);
   }
   function finish(title, rows) {
     G.playing = false;
+    A.engineOff();
     UI.showResult(title, rows, () => startGame(G.choice), backToTitle);
   }
   UI.initTitle(startGame);
   UI.onExit(backToTitle);
 
   const fmtTime = t => `${Math.floor(t / 60)}분 ${String(Math.floor(t % 60)).padStart(2, '0')}초`;
-
-  // ---------- 버스 정류장 처리 ----------
-  function updateBus(dt) {
-    const b = G.bus, z = b.stops.zones[b.i], s = b.list[b.i];
-    const d = Math.hypot(car.x - z.zx, car.z - z.zz);
-    const stopped = d < 12 && car.kmh < 3;
-    if (b.open && car.kmh > 5) {
-      if (!b.warned) { UI.toast('멈춰서 승객을 기다려 주세요'); b.warned = true; }
-    }
-    if (stopped) {
-      b.stopT += dt;
-      if (!b.open && b.stopT > 0.8) { b.open = true; b.warned = false; b.alight = b.i === b.list.length - 1 ? b.riders : Math.min(b.riders, 1 + (b.i % 3)); UI.toast('문 열림'); }
-      if (b.open) {
-        b.stepT += dt;
-        if (b.stepT > 0.5) {
-          b.stepT = 0;
-          if (b.alight > 0) { b.alight--; b.riders--; b.carried++; }
-          else if (b.waiting[b.i] > 0) { b.waiting[b.i]--; b.riders++; b.stops.setWaiting(b.waiting); }
-          else {
-            b.open = false; b.stopT = 0; b.i++;
-            if (b.i >= b.list.length) {
-              const km = G.dist / 1000, expect = km / 25 * 3600; // 평균 25km/h 기준
-              const stars = G.t < expect ? 3 : G.t < expect * 1.5 ? 2 : 1;
-              finish('운행 완료!', [`걸린 시간 ${fmtTime(G.t)}`, `태운 승객 ${b.carried}명`, `달린 거리 ${km.toFixed(2)} km`, '★'.repeat(stars) + '☆'.repeat(3 - stars)]);
-              return;
-            }
-            b.stops.highlight(b.i);
-            setBusGoal();
-            UI.toast(`출발! 다음: ${b.list[b.i].name}`);
-          }
-        }
-      }
-    } else if (!b.open) b.stopT = 0;
-    const state = b.open ? '<span style="color:#7dffa0">문 열림 · 승하차 중</span>' : `남은 거리 ${Math.round(d)} m`;
-    UI.setMission(`버스 미션 · 다음 정류장 <b>${s.name}</b> (${b.i + 1}/${b.list.length})<br>${state} · 승객 ${b.riders}명 · ${fmtTime(G.t)}`);
-  }
 
   // ---------- 자동 검사용 자율 주행 (?autotest=1) ----------
   let autoStuck = 0;
@@ -235,7 +275,7 @@ async function start() {
       if (G.mode === 'bus' && G.goal) {
         const dg = Math.hypot(car.x - G.goal.x, car.z - G.goal.z);
         if (dg < 45) want = Math.min(want, 15);
-        if (dg < 8 || G.bus.open) want = 0;
+        if (dg < 8 || ctl.doors[0] || ctl.doors[1]) want = 0;
       }
       if (car.kmh < want) inp.gas = 1; else if (car.kmh > want + 3 || (want === 0 && car.kmh > 0.5)) inp.brake = 1;
     });
@@ -258,7 +298,7 @@ async function start() {
     while (acc >= STEP) {
       if (G.playing) {
         const ox = car.x, oz = car.z;
-        car.update(STEP, UI.input);
+        car.update(STEP, driveInput());
         traffic.collidePlayer(car);
         G.dist += Math.hypot(car.x - ox, car.z - oz);
       }
@@ -281,7 +321,8 @@ async function start() {
         UI.setMission(`목적지 <b>${G.goal.name}</b><br>남은 거리 ${Math.round(d)} m · ${fmtTime(G.t)}`);
         if (d < 18) finish('도착!', [`${G.goal.name}에 도착했어요`, `걸린 시간 ${fmtTime(G.t)}`, `달린 거리 ${(G.dist / 1000).toFixed(2)} km`]);
       } else if (G.mode === 'bus') {
-        updateBus(dt);
+        if (G.bus.mission.update(dt, car, ctl.doors, fmtTime, G.t, G.dist)) { /* 끝 */ }
+        else if (G.bus.mission.index !== G.busIndex) setBusGoal();
       } else if (G.mode === 'free') {
         const c = G.choice;
         UI.setMission(`자유 운전 · ${{ day: '낮', evening: '저녁', night: '밤' }[c.time]} · ${c.weather === 'rain' ? '비' : '맑음'}`);
@@ -309,7 +350,10 @@ async function start() {
     sun.target.position.copy(car.mesh.position);
     sun.position.copy(car.mesh.position).add(SUN_OFF);
     renderer.render(scene, camera);
-    UI.updateSpeed(car);
+    ctl.warnT -= dt;
+    animateDoors(car.parts, ctl.doors, dt);
+    A.engineUpdate(car.rpm, G.playing ? drive.gas : 0, car.kind === 'bus' ? 600 : 800);
+    if (UI.updateCluster(car, ctl.doors, G.bus ? G.bus.mission.state.bell : false, dt, UI.view.first) && UI.view.first) cockpitScreenDirty();
     UI.updateStats(dt, renderer.info, `차 ${traffic.count}/${traffic.max} · 품질 ${G.quality + 1}/${QUALITY.length}`);
 
     // 3초 평균 fps가 30보다 낮으면 한 단계 낮춘다 (놀이 중에만)

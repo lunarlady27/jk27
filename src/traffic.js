@@ -1,6 +1,7 @@
 // 다른 차와 신호등: 내 주변 400m 안에서만 최대 40대, 차선 따라 달리고 앞차와 거리 유지, 빨간불 정지
 import * as THREE from 'three';
-import { carGeometries, busGeometries, LAMP } from './car.js';
+import { carGeometries, LAMP } from './car.js';
+import { busGeometries } from './bus.js';
 
 const RADIUS = 400;               // 이 안에서만 다른 차가 달린다
 const SPAWN_MIN = 140;            // 새 차는 이보다 멀리서 나타난다 (눈앞에서 갑자기 생기지 않게)
