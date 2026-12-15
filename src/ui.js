@@ -1,30 +1,106 @@
-// 화면: fps·draw call 표시와 설정
+// 화면: 입력(키보드·터치), 속도계, fps·draw call 표시와 설정
 const KEY = 'jamsil-show-stats';
-let el, box;
-let shown = true;
-let frames = 0, time = 0;
+const MAX_WHEEL = 120;               // 터치 핸들 최대 회전(도)
 
-export function initUI() {
-  el = document.getElementById('stats');
-  box = document.getElementById('opt-stats');
+export const input = { steer: 0, gas: 0, brake: 0 };
+const keys = new Set();
+const touch = { wheel: 0, wheelId: null, wheelStart: 0, wheelBase: 0, gas: false, brake: false };
+
+let statsEl, statsBox, speedEl, gearEl, wheelEl;
+let shown = true, frames = 0, time = 0, lastKmh = -1, lastGear = '';
+
+export function initUI(tablet) {
+  statsEl = document.getElementById('stats');
+  statsBox = document.getElementById('opt-stats');
+  speedEl = document.getElementById('speed');
+  gearEl = document.getElementById('gear');
   shown = localStorage.getItem(KEY) !== '0';
-  box.checked = shown;
-  el.style.display = shown ? '' : 'none';
-  box.addEventListener('change', () => {
-    shown = box.checked;
+  statsBox.checked = shown;
+  statsEl.style.display = shown ? '' : 'none';
+  statsBox.addEventListener('change', () => {
+    shown = statsBox.checked;
     localStorage.setItem(KEY, shown ? '1' : '0');
-    el.style.display = shown ? '' : 'none';
+    statsEl.style.display = shown ? '' : 'none';
   });
+
+  addEventListener('keydown', e => { keys.add(e.code); if (e.code.startsWith('Arrow')) e.preventDefault(); });
+  addEventListener('keyup', e => keys.delete(e.code));
+  addEventListener('blur', () => keys.clear());
+
+  if (tablet) {
+    document.body.classList.add('tablet');
+    setupTouch();
+  }
 }
 
-// 0.5초마다 한 번만 글자를 바꾼다
+function setupTouch() {
+  wheelEl = document.getElementById('wheel');
+  const angleOf = e => {
+    const r = wheelEl.getBoundingClientRect();
+    return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+  };
+  wheelEl.addEventListener('pointerdown', e => {
+    touch.wheelId = e.pointerId;
+    touch.wheelStart = angleOf(e);
+    touch.wheelBase = touch.wheel;
+    wheelEl.setPointerCapture(e.pointerId);
+  });
+  wheelEl.addEventListener('pointermove', e => {
+    if (e.pointerId !== touch.wheelId) return;
+    let d = angleOf(e) - touch.wheelStart;
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    touch.wheel = Math.max(-MAX_WHEEL, Math.min(MAX_WHEEL, touch.wheelBase + d));
+  });
+  const release = e => { if (e.pointerId === touch.wheelId) touch.wheelId = null; };
+  wheelEl.addEventListener('pointerup', release);
+  wheelEl.addEventListener('pointercancel', release);
+
+  for (const [id, prop] of [['pedal-gas', 'gas'], ['pedal-brake', 'brake']]) {
+    const el = document.getElementById(id);
+    el.addEventListener('pointerdown', e => { touch[prop] = true; el.classList.add('on'); el.setPointerCapture(e.pointerId); });
+    const up = () => { touch[prop] = false; el.classList.remove('on'); };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  }
+  // 화면 길게 누름 메뉴·확대 막기
+  addEventListener('contextmenu', e => e.preventDefault());
+}
+
+// 매 프레임: 키보드와 터치를 합쳐 input을 채운다
+export function readInput(dt) {
+  const left = keys.has('KeyA') || keys.has('ArrowLeft');
+  const right = keys.has('KeyD') || keys.has('ArrowRight');
+  const up = keys.has('KeyW') || keys.has('ArrowUp');
+  const down = keys.has('KeyS') || keys.has('ArrowDown');
+
+  // 손을 떼면 터치 핸들이 가운데로 돌아온다
+  if (wheelEl) {
+    if (touch.wheelId === null) touch.wheel *= Math.exp(-dt * 6);
+    wheelEl.style.transform = `rotate(${touch.wheel.toFixed(1)}deg)`;
+  }
+  const keySteer = (left ? 1 : 0) - (right ? 1 : 0);
+  input.steer = keySteer !== 0 ? keySteer : -touch.wheel / MAX_WHEEL;
+  input.gas = up || touch.gas ? 1 : 0;
+  input.brake = down || touch.brake ? 1 : 0;
+}
+
+// 속도계: 값이 바뀔 때만 글자를 고친다
+export function updateSpeed(car) {
+  const kmh = Math.round(car.kmh);
+  if (kmh !== lastKmh) { speedEl.textContent = kmh; lastKmh = kmh; }
+  const gear = car.v < -0.1 || car.reverse ? 'R' : car.kmh < 0.5 ? 'N' : 'D';
+  if (gear !== lastGear) { gearEl.textContent = gear; gearEl.className = gear === 'R' ? 'rev' : ''; lastGear = gear; }
+}
+
+// 0.5초마다 한 번만 fps 글자를 바꾼다
 export function updateStats(dt, info) {
   if (!shown) return;
   frames++;
   time += dt;
   if (time < 0.5) return;
   const fps = Math.round(frames / time);
-  el.textContent = `${fps} fps\ndraw ${info.render.calls}\ntri ${info.render.triangles}`;
+  statsEl.textContent = `${fps} fps\ndraw ${info.render.calls}\ntri ${info.render.triangles}`;
   frames = 0;
   time = 0;
 }
